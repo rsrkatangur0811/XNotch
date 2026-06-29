@@ -1,0 +1,249 @@
+import AppKit
+import SwiftUI
+
+private struct MascotGridPicker: View {
+    @ObservedObject private var manager = MascotManager.shared
+    @State private var downloadingSlug: String?
+
+    private let columns = [GridItem(.adaptive(minimum: 100, maximum: 120), spacing: 8)]
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(manager.availableMascots) { entry in
+                mascotCell(entry)
+            }
+        }
+    }
+
+    private func mascotCell(_ entry: MascotCatalogEntry) -> some View {
+        let isSelected = manager.selectedSlug == entry.slug
+        let isDownloaded = manager.isMascotDownloaded(entry.slug)
+        let isDownloading = downloadingSlug == entry.slug
+
+        return Button {
+            guard !isDownloading else { return }
+            if isDownloaded {
+                manager.selectMascot(entry.slug)
+            } else {
+                downloadingSlug = entry.slug
+                Task {
+                    let didDownload = await manager.downloadMascot(entry.slug)
+                    downloadingSlug = nil
+                    if didDownload {
+                        manager.selectMascot(entry.slug)
+                    }
+                }
+            }
+        } label: {
+            VStack(spacing: 4) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.04))
+                        .frame(height: 80)
+
+                    AsyncImage(url: URL(string: entry.thumbnailURL)) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: {
+                        ProgressView().controlSize(.small)
+                    }
+                    .frame(width: 60, height: 60)
+
+                    if !isDownloaded {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                if isDownloading {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .padding(4)
+                                } else {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(.accentColor)
+                                        .padding(4)
+                                }
+                            }
+                        }
+                        .frame(height: 80)
+                    }
+                }
+
+                Text(entry.name)
+                    .font(.caption)
+                    .foregroundColor(isSelected ? .accentColor : .primary)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+                .frame(height: 80)
+                .offset(y: -10)
+        )
+    }
+}
+
+struct GeneralSettingsView: View {
+    @EnvironmentObject var appState: AppState
+    @ObservedObject private var mascotManager = MascotManager.shared
+    @State private var launchAtLogin = LaunchAtLogin.isEnabled
+    @State private var permissionStates: [PermissionType: Bool] = [:]
+    private let permissionRefreshTimer = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Form {
+            // Startup
+            Section(header: Text("Startup")) {
+                Toggle("Launch at login", isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) { _, newValue in
+                        newValue ? LaunchAtLogin.enable() : LaunchAtLogin.disable()
+                    }
+                
+                Toggle("Show menu bar icon", isOn: $appState.showMenuBarIcon)
+                Toggle("Show in screen recordings", isOn: $appState.showInScreenRecordings)
+            }
+
+            // Display
+            Section(header: Text("Display")) {
+                Toggle("Show on all Spaces", isOn: $appState.showOnAllSpaces)
+                
+                if appState.presentationHasNotch {
+                    Toggle("Hide side slots", isOn: $appState.hideSideSlots)
+                }
+                
+                Toggle("Hide on fullscreen", isOn: $appState.hideOnFullscreen)
+                
+                Picker("Animation Speed", selection: $appState.animationSpeed) {
+                    Text("Normal").tag(1.0)
+                    Text("Reduced").tag(1.5)
+                    Text("Minimal").tag(2.0)
+                }
+            }
+
+            // Behavior
+            Section(header: Text("Behavior"), footer: Text("How long expanded content stays visible")) {
+                HStack {
+                    Text("Expanded collapse delay").font(.system(size: 13))
+                    Spacer()
+                    StepperField(
+                        value: $appState.expandedAutoDismissDelay,
+                        step: 0.5,
+                        range: 0.5...10.0
+                    ) { "\(String(format: "%.1f", $0))s" }
+                }
+            }
+
+            // Interaction
+            Section(header: Text("Interaction")) {
+                Toggle("Island surface swipes", isOn: $appState.islandSurfaceSwipeEnabled)
+                
+                Picker("Notch haptic intensity", selection: $appState.notchHapticIntensity) {
+                    ForEach(NotchHapticIntensity.allCases) { intensity in
+                        Text(intensity.title).tag(intensity.rawValue)
+                    }
+                }
+                
+                Toggle("Allow Command+Q to quit", isOn: $appState.allowQuitHotkey)
+            }
+
+            // Permissions
+            Section(header: Text("Permissions")) {
+                permissionRow(.accessibility,
+                    title: "Accessibility", icon: "figure.stand",
+                    description: "Gesture detection and system events")
+                permissionRow(.calendar,
+                    title: "Calendar", icon: "calendar",
+                    description: "Show upcoming events in the island")
+                permissionRow(.location,
+                    title: "Location", icon: "location.fill",
+                    description: "Weather information for your location")
+                permissionRow(.bluetooth,
+                    title: "Bluetooth", icon: "wave.3.right.circle.fill",
+                    description: "Connected device notifications")
+            }
+
+            // Mascot
+            Section(header: Text("Mascot")) {
+                MascotGridPicker()
+                    .padding(.vertical, 8)
+
+                if let loadError = mascotManager.loadError {
+                    Text(loadError)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+
+                Toggle("Show mascot in Pomodoro", isOn: $mascotManager.showInPomodoro)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("General")
+        .toolbar {
+            Button("Quit app") {
+                NSApp.terminate(nil)
+            }
+            .controlSize(.extraLarge)
+        }
+        .onAppear { refreshPermissionStates() }
+        .onReceive(permissionRefreshTimer) { _ in refreshPermissionStates() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissionStates()
+        }
+    }
+
+    @ViewBuilder
+    private func permissionRow(
+        _ permission: PermissionType,
+        title: String, icon: String, description: String
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 13))
+                .foregroundColor(permissionGranted(permission) ? .green : .secondary)
+                .frame(width: 18, alignment: .center)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13))
+                Text(description).font(.system(size: 11)).foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            if permissionGranted(permission) {
+                Label("Granted", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(.green)
+            } else {
+                Button("Grant Access") { requestPermission(permission) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+    }
+
+    private func permissionGranted(_ permission: PermissionType) -> Bool {
+        permissionStates[permission] ?? false
+    }
+
+    private func refreshPermissionStates() {
+        permissionStates[.accessibility] = PermissionsManager.shared.checkAccessibility()
+        permissionStates[.calendar] = PermissionsManager.shared.checkCalendar()
+        permissionStates[.location] = PermissionsManager.shared.checkLocation()
+        permissionStates[.bluetooth] = PermissionsManager.shared.checkBluetooth()
+    }
+
+    private func requestPermission(_ permission: PermissionType) {
+        PermissionsManager.shared.request(permission)
+        refreshPermissionStates()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            refreshPermissionStates()
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            refreshPermissionStates()
+        }
+    }
+}
